@@ -1,0 +1,80 @@
+name: build-web-local
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image tag pushed to GHCR"
+        required: false
+        default: "native-login"
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  GO_VERSION: "1.27.4"
+  FLUTTER_VERSION: "3.41.6"
+  IMAGE: ghcr.io/xianer235/gopeed
+  VERSION_SUFFIX: "2.0.0-native-login"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build flutter web
+        run: |
+          cd ui/flutter
+          flutter pub get
+          flutter build web --no-web-resources-cdn --dart-define="UPDATE_CHANNEL=docker"
+          dart ../../.github/workflows/scripts/flutter_local_font.dart
+          cd ../..
+          rm -rf cmd/web/dist
+          cp -r ui/flutter/build/web cmd/web/dist
+      - name: Build linux binaries
+        run: |
+          mkdir -p dist
+          export CGO_ENABLED=0
+          for goarch in amd64 arm64; do
+            GOOS=linux GOARCH=$goarch go build -tags nosqlite,web \
+              -ldflags="-s -w -X github.com/GopeedLab/gopeed/pkg/base.Version=${VERSION_SUFFIX} -X github.com/GopeedLab/gopeed/pkg/base.InDocker=true" \
+              -o dist/gopeed-linux-$goarch ./cmd/web
+          done
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gopeed-htmllogin-linux
+          path: dist/gopeed-linux-*
+          if-no-files-found: error
+      - name: Build and push multi arch image
+        run: |
+          set -e
+          tag="${{ github.event.inputs.tag }}"
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          for arch in amd64 arm64; do
+            dir="image-$arch"
+            mkdir -p "$dir"
+            cp "dist/gopeed-linux-$arch" "$dir/gopeed"
+            cp entrypoint.sh "$dir/entrypoint.sh"
+            printf 'FROM alpine:3.23\nWORKDIR /app\nCOPY gopeed ./\nCOPY entrypoint.sh ./entrypoint.sh\nRUN apk update && apk add --no-cache su-exec && chmod +x ./entrypoint.sh && rm -rf /var/cache/apk/*\nVOLUME ["/app/storage"]\nENV PUID=0 PGID=0 UMASK=022\nEXPOSE 9999\nENTRYPOINT ["./entrypoint.sh"]\n' > "$dir/Dockerfile"
+            docker buildx build --platform "linux/$arch" -t "$IMAGE:$tag-$arch" --load "$dir"
+            docker push "$IMAGE:$tag-$arch"
+            docker save "$IMAGE:$tag-$arch" | gzip -1 > "gopeed-image-$arch.tar.gz"
+          done
+          docker buildx imagetools create -t "$IMAGE:$tag" "$IMAGE:$tag-amd64" "$IMAGE:$tag-arm64"
+          docker buildx imagetools inspect "$IMAGE:$tag"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gopeed-image-tarballs
+          path: gopeed-image-*.tar.gz
+          if-no-files-found: error
