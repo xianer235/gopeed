@@ -351,11 +351,11 @@ void storeLoginCredentials({required String username, required String password})
   if (data == null) return;
   JSAny? credential;
   try {
-    credential = (constructor as JSFunction).callAsConstructor<JSAny?>(<JSAny?>[data]);
+    credential = (constructor as JSFunction).callAsConstructor<JSAny?>(data);
   } catch (_) {
     // Thrown on browsers without the Credential Management API.
     return;
   }
   if (credential == null) return;
-  (web.window.navigator.credentials as JSObject).callMethod('store'.toJS, <JSAny?>[credential]);
+  (web.window.navigator.credentials as JSObject).callMethod('store'.toJS, credential);
 }
