@@ -1,4 +1,6 @@
 import 'dart:js_interop';
+// callMethod / callAsConstructor live here, they are not part of the safe API.
+import 'dart:js_interop_unsafe';
 import 'dart:ui' show Color;
 
 import 'package:flutter/widgets.dart';
