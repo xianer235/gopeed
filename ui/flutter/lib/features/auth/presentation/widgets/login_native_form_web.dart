@@ -323,9 +323,9 @@ class _NativeLoginFormWebState extends State<_NativeLoginFormWeb> {
   }
 
   web.HTMLElement? _resolveHost() {
-    var el = _form?.parentElement;
+    web.Element? el = _form?.parentElement;
     while (el != null) {
-      if (el.tagName.toLowerCase() == 'flt-platform-view') {
+      if (el.tagName.toLowerCase() == 'flt-platform-view' && el is web.HTMLElement) {
         return el;
       }
       el = el.parentElement;
