@@ -81,6 +81,11 @@ class _NativeLoginFormWebState extends State<_NativeLoginFormWeb> {
 
   @override
   Widget build(BuildContext context) {
+    // Flutter can (re-)apply `aria-hidden` on the platform-view host in the
+    // same frame, after this widget builds, so retry once the frame settles.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _exposeToPasswordManagers();
+    });
     return SizedBox(
       height: widget.config.height,
       width: double.infinity,
@@ -292,28 +297,57 @@ class _NativeLoginFormWebState extends State<_NativeLoginFormWeb> {
   /// `aria-hidden="true"`, because Flutter builds its own accessibility tree.
   /// A real sign-in form must not be hidden that way: browsers then treat the
   /// fields as decoration, which is exactly what password managers and screen
-  /// readers refuse to fill or read. The flag is dropped on the host and put
-  /// back if the engine ever re-applies it.
+  /// readers refuse to fill or read.
+  ///
+  /// The engine applies the flag *after* the form is attached (and can re-apply
+  /// it on later layout/semantics passes), so a one-shot remove in the
+  /// on-element-created callback is not enough. This does three things:
+  ///   1. finds the real host (`flt-platform-view`) by walking up, then removes
+  ///      the flag on every frame until the host is actually found;
+  ///   2. watches `document.body` (subtree) so any later re-add is undone;
+  ///   3. re-runs on every widget update.
   void _exposeToPasswordManagers() {
     if (!mounted) return;
-    final host = _form?.parentElement;
-    if (host == null) {
-      // The form is not attached on the frame it is created in.
-      if (_exposeAttempts++ < 20) {
-        Future<void>.delayed(const Duration(milliseconds: 100), _exposeToPasswordManagers);
-      }
+    final host = _resolveHost();
+    if (host != null) {
+      _exposeAttempts = 0;
+      if (host.hasAttribute('aria-hidden')) host.removeAttribute('aria-hidden');
+      if (_hostObserver == null) _watchHostForAriaHidden();
       return;
     }
-    _exposeAttempts = 0;
-    if (host.hasAttribute('aria-hidden')) host.removeAttribute('aria-hidden');
+    // The form is not attached on the frame it is created in. Keep trying for
+    // a couple of seconds; once found the retries stop.
+    if (_exposeAttempts++ < 40) {
+      Future<void>.delayed(const Duration(milliseconds: 50), _exposeToPasswordManagers);
+    }
+  }
+
+  web.HTMLElement? _resolveHost() {
+    var el = _form?.parentElement;
+    while (el != null) {
+      if (el.tagName.toLowerCase() == 'flt-platform-view') {
+        return el;
+      }
+      el = el.parentElement;
+    }
+    return null;
+  }
+
+  void _watchHostForAriaHidden() {
     if (_hostObserver != null) return;
     _hostObserver = web.MutationObserver(((JSArray<web.MutationRecord> records, web.MutationObserver observer) {
-      if (host.hasAttribute('aria-hidden')) host.removeAttribute('aria-hidden');
+      for (final record in records.toDart) {
+        final target = record.target;
+        if (target is web.HTMLElement && target.tagName.toLowerCase() == 'flt-platform-view') {
+          if (target.hasAttribute('aria-hidden')) target.removeAttribute('aria-hidden');
+        }
+      }
     }).toJS);
     _hostObserver!.observe(
-      host,
+      web.document.body ?? web.document.documentElement!,
       web.MutationObserverInit(
         attributes: true,
+        subtree: true,
         attributeFilter: <JSString>['aria-hidden'.toJS].toJS,
       ),
     );
